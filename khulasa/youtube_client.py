@@ -96,8 +96,11 @@ class YouTubeClient:
     def find_by_title(self, title: str, channel_id: str = CHANNEL_ID) -> list:
         """Videos on the channel whose title matches (YouTube search).
 
-        Returns [{video_id, title, privacy_status, publish_at}]. As the
-        channel owner, private/scheduled videos are included.
+        Returns [{video_id, title, privacy_status, publish_at}]. Uses
+        forMine=True so the channel's own private/scheduled videos are
+        included — a plain search with channelId only returns public
+        videos, which made the duplicate guard blind to scheduled
+        uploads (Dec 7: Dec 9 videos showed as "not_uploaded").
         """
         try:
             resp = (
@@ -106,7 +109,7 @@ class YouTubeClient:
                     part="snippet",
                     q=title,
                     type="video",
-                    channelId=channel_id,
+                    forMine=True,
                     maxResults=10,
                 )
                 .execute()
