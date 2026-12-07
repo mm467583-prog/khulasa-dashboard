@@ -188,6 +188,116 @@ class DriveClient:
         except Exception as exc:  # noqa: BLE001
             raise DriveError(f"Drive download failed: {exc}")
 
+    def download_text(self, file_meta: dict) -> str:
+        """Text contents of a small file.
+
+        Google Docs (e.g. a youtube_metadata doc, or an .srt that was
+        uploaded as a Doc) are exported as plain text; anything else is
+        downloaded as bytes and decoded as UTF-8.
+        """
+        mime = file_meta.get("mimeType", "")
+        file_id = file_meta["id"]
+        try:
+            if mime == "application/vnd.google-apps.document":
+                data = (
+                    self.service.files()
+                    .export(fileId=file_id, mimeType="text/plain")
+                    .execute()
+                )
+                if isinstance(data, bytes):
+                    return data.decode("utf-8", errors="replace")
+                return str(data)
+            request = self.service.files().get_media(
+                fileId=file_id, supportsAllDrives=True
+            )
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, request)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            return buf.getvalue().decode("utf-8", errors="replace")
+        except Exception as exc:  # noqa: BLE001
+            raise DriveError(f"Drive text download failed: {exc}")
+
+    # -- episode folders (Bambo / Adam) -----------------------------------------
+    def list_episode_folders(self, parent_folder_id: str) -> list:
+        """Numbered episode folders inside a parent folder.
+
+        Episode folders are named like "63 - الباندا بامبو ورسالة النهر"
+        or "76 - آدم ولعبة التلات حاجات الحلوة". Returns
+        [{number, name, folder_id}] sorted by number, newest first.
+        Non-numbered subfolders (e.g. a nested "Shorts" folder) are skipped.
+        """
+        out = []
+        for child in self.list_children(parent_folder_id):
+            if child.get("mimeType") != FOLDER_MIME:
+                continue
+            number = episode_number(child.get("name", ""))
+            if number is None:
+                continue
+            out.append(
+                {"number": number, "name": child["name"], "folder_id": child["id"]}
+            )
+        out.sort(key=lambda e: e["number"], reverse=True)
+        return out
+
+    def find_episode_folder(self, parent_folder_id: str, number: int):
+        """The episode folder for `number`, or None."""
+        for ep in self.list_episode_folders(parent_folder_id):
+            if ep["number"] == number:
+                return ep
+        return None
+
+
+EPISODE_NUMBER_RE = re.compile(r"^\s*(\d+)\s*[-–—]")
+
+
+def episode_number(folder_name: str):
+    """Episode number from a folder name like "63 - ...", or None."""
+    m = EPISODE_NUMBER_RE.match(folder_name or "")
+    return int(m.group(1)) if m else None
+
+
+# -- file selection inside an episode folder -------------------------------------
+
+def pick_metadata_doc(files: list):
+    """The youtube_metadata doc inside an episode folder (Google Doc or
+    .md/.txt file named youtube_metadata*), or None."""
+    for f in files:
+        name = f.get("name", "")
+        if name == "youtube_metadata" or name.startswith("youtube_metadata_"):
+            return f
+    return None
+
+
+def pick_video_file(files: list):
+    """The (single) video file inside an episode folder — the largest
+    video/mp4 file. Episode folders hold exactly one video; if several
+    exist, the largest is the episode, not a preview."""
+    videos = [f for f in files if f.get("mimeType") == "video/mp4"]
+    if not videos:
+        videos = [
+            f for f in files if f.get("mimeType", "").startswith("video/")
+        ]
+    if not videos:
+        return None
+    videos.sort(key=lambda f: int(f.get("size") or 0), reverse=True)
+    return videos[0]
+
+
+def pick_caption_files(files: list) -> dict:
+    """Subtitle files in an episode folder, by language: {"ar": file,
+    "en": file}. Names are subtitles_ar.srt / subtitles_en.srt (some are
+    Google Docs with an .srt name — download_text handles both)."""
+    out = {}
+    for f in files:
+        name = f.get("name", "")
+        if name == "subtitles_ar.srt":
+            out["ar"] = f
+        elif name == "subtitles_en.srt":
+            out["en"] = f
+    return out
+
 
 # -- file selection inside a day folder ----------------------------------------
 
@@ -253,6 +363,7 @@ def file_info(f: dict | None) -> dict | None:
     return {
         "id": f.get("id"),
         "name": f.get("name"),
+        "mimeType": f.get("mimeType"),
         "size": int(f["size"]) if f.get("size") else None,
         "created": f.get("createdTime"),
         "modified": f.get("modifiedTime"),

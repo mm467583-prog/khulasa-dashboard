@@ -1,4 +1,4 @@
-/* Khulasa AI upload dashboard — frontend logic. No frameworks. */
+/* Multi-channel upload dashboard — frontend logic. No frameworks. */
 (function () {
   "use strict";
 
@@ -10,9 +10,21 @@
   var bannerEl = document.getElementById("configBanner");
   var dayInfoEl = document.getElementById("dayInfo");
   var rawSectionEl = document.getElementById("rawSection");
+  var channelTitleEl = document.getElementById("channelTitle");
+  var channelSubtitleEl = document.getElementById("channelSubtitle");
+  var channelNoteEl = document.getElementById("channelNote");
+  var tabsEl = document.getElementById("channelTabs");
 
   var currentDay = null;
+  var currentChannel = null;
+  var selectedEpisodes = {}; // {main: number, short: number} for episode channels
   var pollTimers = {};
+
+  var CHANNEL_NOTES = {
+    khulasa: "الخلاصة AI: 3 شورتس (2 / 4 / 6 مساءً) + الحلقة 8 مساءً — البيانات من ملف النشر الموحّد.",
+    bambo: "بامبو: الشورتس 5:30 مساءً + الحلقة 9:30 مساءً — اختر رقم الحلقة والشورت من مجلدات الدرايف. العناوين من غير هاشتاجات.",
+    adam: "حدوتة مع آدم: الشورتس 4:30 مساءً + الحلقة 8:30 مساءً — اختر رقم الحلقة والشورت من مجلدات الدرايف."
+  };
 
   function esc(s) {
     return String(s == null ? "" : s)
@@ -50,11 +62,16 @@
 
   function renderDay(day) {
     currentDay = day;
+    var ch = day.channel || {};
 
-    // Config banner
+    channelTitleEl.textContent = (ch.name || "لوحة الرفع") + " — لوحة الرفع";
+    channelSubtitleEl.textContent = (ch.handle || "") + " · رفع وجدولة بضغطة زر";
+    channelNoteEl.textContent = CHANNEL_NOTES[ch.key] || "";
+
+    // Config banner (per-channel token)
     var missing = [];
     if (day.drive_status !== "ok") missing.push("الدرايف (DRIVE_TOKEN_JSON)");
-    if (day.youtube_status !== "ok") missing.push("يوتيوب (YT_TOKEN_JSON)");
+    if (day.youtube_status !== "ok") missing.push("يوتيوب (" + (ch.token_env || "YT_TOKEN_JSON") + ")");
     if (missing.length) {
       bannerEl.className = "banner warn";
       bannerEl.textContent = "تنبيه: " + missing.join(" + ") + " مش متظبطين — الصفحة هتعرض البيانات المتاحة بس، والرفع مش هيشتغل لحد ما يتظبطوا."
@@ -67,10 +84,15 @@
 
     var info = [];
     info.push("التاريخ: " + day.date);
-    if (day.folder) info.push("فولدر اليوم: " + day.folder.name);
-    else if (day.drive_status === "ok") info.push("⚠ مفيش فولدر لليوم ده في الدرايف.");
-    if (day.doc_day_found) info.push("بيانات النشر: من ملف النشر (" + (day.doc_source || "") + ")");
-    else info.push("⚠ ملف النشر مفيهوش قسم لليوم ده — عدّل البيانات يدوياً قبل الرفع.");
+    if (day.folder) info.push("المجلد: " + day.folder.name);
+    else if (day.drive_status === "ok") info.push("⚠ مفيش مجلد لليوم ده في الدرايف.");
+    if (ch.metadata_source === "episode_folder") {
+      if (day.doc_day_found) info.push("بيانات النشر: من ملف youtube_metadata في مجلد الحلقة.");
+      else info.push("⚠ مجلد الحلقة مفيهوش ملف بيانات نشر — عدّل البيانات يدوياً قبل الرفع.");
+    } else {
+      if (day.doc_day_found) info.push("بيانات النشر: من ملف النشر (" + (day.doc_source || "") + ")");
+      else info.push("⚠ ملف النشر مفيهوش قسم لليوم ده — عدّل البيانات يدوياً قبل الرفع.");
+    }
     dayInfoEl.textContent = info.join(" · ");
     rawSectionEl.textContent = day.raw_section || "لا يوجد نص.";
 
@@ -84,7 +106,7 @@
         ? "<b>" + esc(v.file.name) + "</b> · " + fmtSize(v.file.size)
           + (v.file.duration_sec != null ? " · " + fmtDuration(v.file.duration_sec) : "")
           + (v.file.width ? " · " + v.file.width + "×" + v.file.height : "")
-        : "⚠ مفيش ملف فيديو في فولدر اليوم للخانة دي.";
+        : "⚠ مفيش ملف فيديو للخانة دي.";
       var altLine = (v.alternatives && v.alternatives.length > 1)
         ? "<div class=\"file-line\">نسخ تانية في الفولدر: " + esc(v.alternatives.slice(1).join("، ")) + "</div>"
         : "";
@@ -95,12 +117,30 @@
         ? "<div class=\"file-line\">يوتيوب: <a href=\"" + esc(v.youtube.url) + "\" target=\"_blank\" rel=\"noopener\">" + esc(v.youtube.url) + "</a>"
           + (v.youtube.publish_at ? " · " + esc(v.youtube.publish_at) : "") + "</div>"
         : "";
+      var capLine = (v.captions && Object.keys(v.captions).length)
+        ? "<div class=\"file-line\">الترجمة المتاحة: " + esc(Object.keys(v.captions).join(" + ")) + " (هتترفع مع الفيديو)</div>"
+        : "";
+      var epLine = "";
+      if (v.episodes && v.episodes.length) {
+        var opts = v.episodes.map(function (ep) {
+          var sel = v.episode && ep.number === v.episode.number ? " selected" : "";
+          return '<option value="' + ep.number + '"' + sel + ">" + ep.number + " — " + esc(ep.name) + "</option>";
+        }).join("");
+        epLine = '<div class="field"><label>الحلقة</label>'
+          + '<select data-episode="' + esc(v.slot) + '">' + opts + "</select></div>";
+      } else if (v.episode) {
+        epLine = '<div class="file-line">الحلقة: <b>' + esc(v.episode.name) + "</b></div>";
+      }
+      var enTitleLine = v.title_en
+        ? '<div class="file-line">العنوان الإنجليزي: ' + esc(v.title_en) + "</div>"
+        : "";
 
       card.innerHTML =
         '<div class="card-head"><h2>' + esc(v.label) + '</h2>'
         + '<span class="time-chip">' + esc(v.publish_time) + '</span>'
         + statusBadge(v) + "</div>"
-        + '<div class="file-line">' + fileLine + "</div>" + altLine + thumbLine + ytLine
+        + epLine
+        + '<div class="file-line">' + fileLine + "</div>" + altLine + thumbLine + ytLine + capLine + enTitleLine
         + '<div class="field"><label>العنوان</label>'
         + '<input type="text" data-field="title" value="' + esc(v.title || "") + '"></div>'
         + '<details class="meta"><summary>الوصف والتاجات</summary>'
@@ -122,6 +162,12 @@
     cardsEl.querySelectorAll("[data-upload]").forEach(function (btn) {
       btn.addEventListener("click", function () { uploadSlot(btn.getAttribute("data-upload")); });
     });
+    cardsEl.querySelectorAll("[data-episode]").forEach(function (sel) {
+      sel.addEventListener("change", function () {
+        selectedEpisodes[sel.getAttribute("data-episode")] = parseInt(sel.value, 10);
+        loadDay();
+      });
+    });
   }
 
   function collectOverrides(slot) {
@@ -139,6 +185,13 @@
     if (!currentDay) return out;
     currentDay.videos.forEach(function (v) { out[v.slot] = collectOverrides(v.slot); });
     return out;
+  }
+
+  function episodeParams() {
+    var p = {};
+    if (selectedEpisodes.main) p.main_ep = selectedEpisodes.main;
+    if (selectedEpisodes.short) p.short_ep = selectedEpisodes.short;
+    return p;
   }
 
   function setResult(slot, html) {
@@ -189,10 +242,20 @@
     if (btn) btn.disabled = true;
     setResult(slot, "");
     setProgress(slot, 5, true);
+    var body = { date: dateInput.value, slot: slot, channel: currentChannel };
+    var eps = episodeParams();
+    if (eps.main_ep) body.main_ep = eps.main_ep;
+    if (eps.short_ep) body.short_ep = eps.short_ep;
+    // Single-upload overrides go at the top level of the request body
+    // (the API reads title/description/tags/publish_time there).
+    var ov = collectOverrides(slot);
+    body.title = ov.title;
+    body.description = ov.description;
+    body.tags = ov.tags;
     fetch("/api/upload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date: dateInput.value, slot: slot, overrides: collectOverrides(slot) })
+      body: JSON.stringify(body)
     })
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
       .then(function (res) {
@@ -214,10 +277,14 @@
   function uploadAll() {
     uploadAllBtn.disabled = true;
     allStatus.textContent = "جارٍ رفع الكل…";
+    var body = { date: dateInput.value, channel: currentChannel, overrides: collectAllOverrides() };
+    var eps = episodeParams();
+    if (eps.main_ep) body.main_ep = eps.main_ep;
+    if (eps.short_ep) body.short_ep = eps.short_ep;
     fetch("/api/upload-all", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date: dateInput.value, overrides: collectAllOverrides() })
+      body: JSON.stringify(body)
     })
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
       .then(function (res) {
@@ -240,9 +307,14 @@
 
   function loadDay() {
     var date = dateInput.value;
-    if (!date) return;
+    if (!date || !currentChannel) return;
     cardsEl.innerHTML = "<p>جارٍ التحميل…</p>";
-    fetch("/api/day?date=" + encodeURIComponent(date))
+    var url = "/api/day?date=" + encodeURIComponent(date)
+      + "&channel=" + encodeURIComponent(currentChannel);
+    var eps = episodeParams();
+    if (eps.main_ep) url += "&main_ep=" + eps.main_ep;
+    if (eps.short_ep) url += "&short_ep=" + eps.short_ep;
+    fetch(url)
       .then(function (r) { return r.json(); })
       .then(function (day) {
         if (day.error) {
@@ -256,6 +328,20 @@
       });
   }
 
+  function selectChannel(key) {
+    currentChannel = key;
+    selectedEpisodes = {};
+    tabsEl.querySelectorAll(".tab").forEach(function (tab) {
+      tab.classList.toggle("active", tab.getAttribute("data-channel") === key);
+    });
+    loadDay();
+  }
+
+  tabsEl.querySelectorAll(".tab").forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      selectChannel(tab.getAttribute("data-channel"));
+    });
+  });
   loadBtn.addEventListener("click", loadDay);
   dateInput.addEventListener("change", loadDay);
   uploadAllBtn.addEventListener("click", uploadAll);
@@ -267,5 +353,7 @@
     });
   }
 
+  var activeTab = tabsEl.querySelector(".tab.active");
+  currentChannel = activeTab ? activeTab.getAttribute("data-channel") : "khulasa";
   loadDay();
 })();

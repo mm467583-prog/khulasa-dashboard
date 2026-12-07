@@ -1,22 +1,27 @@
 """YouTube Data API v3 access for the dashboard.
 
-Credentials come from the YT_TOKEN_JSON environment variable (full JSON
-contents of the OAuth token created by the Colab authorization flow,
-including refresh_token). YT_CLIENT_SECRET_JSON is only needed if the
-token JSON is missing its client_id/client_secret, in which case they
-are merged in from the client-secret file contents.
+Credentials come from a per-channel token env var (full JSON contents of
+the OAuth token created by the Colab authorization flow, including
+refresh_token). Tokens are tied to ONE channel each (Google delegation
+chooser), so each channel has its own env var:
+  khulasa -> YT_TOKEN_JSON, bambo -> YT_TOKEN_BAMBO_JSON,
+  adam -> YT_TOKEN_ADAM_JSON.
+YT_CLIENT_SECRET_JSON is only needed if a token JSON is missing its
+client_id/client_secret, in which case they are merged in from the
+client-secret file contents.
 
 If no token is set, YouTubeClient raises YouTubeNotConfigured naming
 the missing env var; the app keeps serving the page with YouTube
 features marked unavailable.
 """
+import io
 import json
 import os
 
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaFileUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
 
 from .config import CHANNEL_ID, YOUTUBE_SCOPES
 
@@ -31,22 +36,24 @@ class YouTubeError(Exception):
     pass
 
 
-def credentials_from_env():
-    """Build YouTube credentials from env vars, or raise a clear error."""
-    raw = os.environ.get("YT_TOKEN_JSON")
+def credentials_from_env(env_var: str = "YT_TOKEN_JSON"):
+    """Build YouTube credentials from a token env var, or raise a clear error."""
+    raw = os.environ.get(env_var)
     if not raw:
         raise YouTubeNotConfigured(
-            "YouTube is not configured: set the YT_TOKEN_JSON environment "
-            "variable to the full JSON contents of yt_token.json (created "
-            "by the first Colab authorization run)."
+            f"YouTube is not configured: set the {env_var} environment "
+            "variable to the full JSON contents of the channel's "
+            "yt_token.json (created by the Colab authorization run — "
+            "authorize once, choosing this channel in the Google "
+            "delegation step)."
         )
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise YouTubeNotConfigured(f"YT_TOKEN_JSON is not valid JSON: {exc}")
+        raise YouTubeNotConfigured(f"{env_var} is not valid JSON: {exc}")
     if not isinstance(data, dict) or "refresh_token" not in data:
         raise YouTubeNotConfigured(
-            "YT_TOKEN_JSON does not look like an OAuth token "
+            f"{env_var} does not look like an OAuth token "
             "(no refresh_token found). Paste the full contents of "
             "yt_token.json, not just the access token."
         )
@@ -80,10 +87,16 @@ def _load_client_secret():
 
 
 class YouTubeClient:
-    """Upload + lookup wrapper around the YouTube Data API."""
+    """Upload + lookup wrapper around the YouTube Data API.
 
-    def __init__(self, credentials=None):
-        self._creds = credentials or credentials_from_env()
+    One instance serves one channel: pass the channel's token env var
+    (credentials are bound to that channel via the delegation chooser,
+    so forMine searches and uploads always stay on the right channel).
+    """
+
+    def __init__(self, credentials=None, token_env: str = "YT_TOKEN_JSON"):
+        self.token_env = token_env
+        self._creds = credentials or credentials_from_env(token_env)
         self._service = None
 
     @property
@@ -178,19 +191,21 @@ class YouTubeClient:
         publish_at_iso: str,
         thumbnail_path: str | None = None,
         progress_cb=None,
+        category_id: str = "28",
     ) -> dict:
         """Upload one video as private + scheduled, set its thumbnail.
 
-        Same spec as the working Colab script: category 28, private with
-        publishAt, selfDeclaredMadeForKids False. Returns
-        {video_id, url, thumbnail_set}.
+        Same spec as the working Colab script: private with publishAt,
+        selfDeclaredMadeForKids False. Category is per-channel
+        (الخلاصة: 28 Science & Technology; Bambo/Adam: 24 Entertainment).
+        Returns {video_id, url, thumbnail_set}.
         """
         body = {
             "snippet": {
                 "title": (title or "")[:100],
                 "description": (description or "")[:5000],
                 "tags": [t for t in (tags or []) if t],
-                "categoryId": "28",
+                "categoryId": category_id,
             },
             "status": {
                 "privacyStatus": "private",
@@ -235,3 +250,36 @@ class YouTubeClient:
                 # Thumbnail failure must not fail the upload itself.
                 result["thumbnail_error"] = str(exc)[:200]
         return result
+
+    # -- captions (best-effort; SOP wants ar+en CC on Bambo/Adam videos) -------
+    def upload_caption(self, video_id: str, content: bytes, language: str,
+                       name: str) -> dict:
+        """Upload one subtitle track (.srt content) for a video.
+
+        Best-effort: callers treat failures as non-fatal (the upload
+        itself already succeeded). Returns {caption_id}.
+        """
+        try:
+            media = MediaIoBaseUpload(
+                io.BytesIO(content), mimetype="application/x-subrip",
+                resumable=False,
+            )
+            resp = (
+                self.service.captions()
+                .insert(
+                    part="snippet",
+                    body={
+                        "snippet": {
+                            "videoId": video_id,
+                            "language": language,
+                            "name": name,
+                            "isDraft": False,
+                        }
+                    },
+                    media_body=media,
+                )
+                .execute()
+            )
+        except HttpError as exc:
+            raise YouTubeError(f"YouTube refused the {language} captions: {exc}")
+        return {"caption_id": resp.get("id")}

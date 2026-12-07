@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>{{ channel }} — لوحة الرفع</title>
-<meta name="description" content="رفع وجدولة فيديوهات قناة الخلاصة AI على يوتيوب بضغطة زر.">
+<title>لوحة الرفع — الخلاصة AI وبامبو وآدم</title>
+<meta name="description" content="رفع وجدولة فيديوهات قنوات الخلاصة AI وبامبو وحدوتة مع آدم على يوتيوب بضغطة زر.">
 <!-- PWA: installable on the phone's home screen -->
 <link rel="manifest" href="/manifest.json">
 <meta name="theme-color" content="#0f172a">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="الخلاصة">
+<meta name="apple-mobile-web-app-title" content="لوحة الرفع">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
 <link rel="icon" type="image/png" sizes="512x512" href="/static/icon-512.png">
@@ -20,10 +20,10 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <img class="brand-icon" src="/static/icon-192.png" alt="الخلاصة AI" width="44" height="44">
+    <img class="brand-icon" src="/static/icon-192.png" alt="لوحة الرفع" width="44" height="44">
     <div>
-      <h1>{{ channel }} — لوحة الرفع</h1>
-      <p class="subtitle">{{ handle }} · رفع وجدولة بضغطة زر</p>
+      <h1 id="channelTitle">لوحة الرفع</h1>
+      <p class="subtitle" id="channelSubtitle">رفع وجدولة بضغطة زر</p>
     </div>
   </div>
   <div class="date-row">
@@ -32,6 +32,12 @@
     <button id="loadBtn" class="btn btn-gold">عرض</button>
   </div>
 </header>
+
+<nav class="channels" id="channelTabs">
+  {% for ch in channels %}
+  <button class="tab{% if ch.key == default_channel %} active{% endif %}" data-channel="{{ ch.key }}">{{ ch.name }} <span class="tab-handle">{{ ch.handle }}</span></button>
+  {% endfor %}
+</nav>
 
 <main class="container">
   <div id="configBanner" class="banner hidden"></div>
@@ -45,13 +51,14 @@
   <div id="cards" class="cards"></div>
 
   <details class="raw-doc">
-    <summary>نص قسم اليوم من ملف النشر (للمطابقة والمراجعة)</summary>
+    <summary>نص بيانات النشر لليوم (للمطابقة والمراجعة)</summary>
     <pre id="rawSection"></pre>
   </details>
 </main>
 
 <footer class="footer">
   <p>الرفع على يوتيوب فقط · فيسبوك لسه من المتصفح كالعادة · لو فيه فيديو متجدول بنفس العنوان، الداشبورد مش هيرفع نسخة تانية.</p>
+  <p id="channelNote"></p>
 </footer>
 
 <script src="/static/app.js"></script>
